@@ -5,7 +5,17 @@ import math
 import numpy as np
 import pytest
 
-from burnscan.evaluate import Counts, confusion, f1, iou, metrics, precision, recall, summarize
+from burnscan.evaluate import (
+    Counts,
+    block_confusion,
+    confusion,
+    f1,
+    iou,
+    metrics,
+    precision,
+    recall,
+    summarize,
+)
 
 
 def test_confusion_counts() -> None:
@@ -24,6 +34,25 @@ def test_confusion_ignores_invalid_pixels() -> None:
 def test_confusion_rejects_shape_mismatch() -> None:
     with pytest.raises(ValueError, match="differ"):
         confusion(np.zeros(3, bool), np.zeros(4, bool))
+
+
+def test_block_confusion_scores_cells_by_majority() -> None:
+    truth = np.zeros((4, 4), bool)
+    truth[:2, :2] = True  # top-left 2x2 cell burned
+    pred = np.zeros((4, 4), bool)
+    pred[:2, :2] = [[True, True], [True, False]]  # 3 of 4 pixels: cell counts as burned
+    pred[2:, 2:] = [[True, False], [False, False]]  # 1 of 4 pixels: cell not burned
+    valid = np.ones((4, 4), bool)
+    assert block_confusion(pred, truth, valid, 2) == Counts(tp=1, tn=3)
+    assert block_confusion(pred, truth, valid, 1) == confusion(pred, truth, valid)
+
+
+def test_block_confusion_skips_mostly_invalid_cells() -> None:
+    truth = np.ones((4, 4), bool)
+    pred = np.ones((4, 4), bool)
+    valid = np.ones((4, 4), bool)
+    valid[:2, :2] = [[True, False], [False, False]]  # 1 of 4 valid: cell dropped
+    assert block_confusion(pred, truth, valid, 2).n == 3
 
 
 def test_metrics_known_values() -> None:

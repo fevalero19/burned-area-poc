@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import geopandas as gpd
 import numpy as np
@@ -17,6 +19,8 @@ from shapely.geometry import shape
 from burnscan import stac
 from burnscan.cli import main
 from burnscan.synthetic import make_scene
+
+SMALL_BBOX = (-71.50, -33.06, -71.48, -33.04)
 
 
 def test_benchmark_writes_results(tmp_path: Path) -> None:
@@ -119,6 +123,81 @@ def test_fetch_then_benchmark_real(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     overall = df[(df["model"] == "dnbr_0.10") & (df["region"] == "ALL")].iloc[0]
     assert overall["recall"] > 0.9  # the threshold finds the real scar on the fetched data
     assert (tmp_path / "fire.png").exists()
+
+
+def test_fetch_gee_then_benchmark_at_modis_scale(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Earth Engine path end to end, with a mocked `ee` and synthetic downloads."""
+    from test_gee import SMALL, synthetic_downloads
+
+    from burnscan import gee
+
+    monkeypatch.setitem(sys.modules, "ee", MagicMock())
+    queue = synthetic_downloads(SMALL)
+    monkeypatch.setattr(gee, "download", lambda ee, image, grid: queue.pop(0))
+
+    fire = tmp_path / "fire"
+    main(
+        [
+            "fetch-gee",
+            "--bbox",
+            *map(str, SMALL),
+            "--pre",
+            "2023-12-01/2024-02-01",
+            "--post",
+            "2024-02-05/2024-03-15",
+            "--truth-dates",
+            "2024-02-01/2024-03-01",
+            "--project",
+            "my-project",
+            "--out",
+            str(fire),
+        ]
+    )
+    assert (fire / "truth.tif").exists()
+
+    out = tmp_path / "results"
+    main(
+        [
+            "benchmark-real",
+            "--data",
+            str(fire),
+            "--tile",
+            "20",
+            "--eval-block",
+            "5",
+            "--out",
+            str(out),
+        ]
+    )
+    df = pd.read_csv(out / "results.csv")
+    assert "cells_5px" in df.columns
+    assert set(df["region"]) == {"fire", "ALL"}
+
+
+def test_fetch_gee_explains_authentication_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    ee = MagicMock()
+    ee.Initialize.side_effect = RuntimeError("Please authorize access to Earth Engine")
+    monkeypatch.setitem(sys.modules, "ee", ee)
+    with pytest.raises(SystemExit, match="earthengine authenticate"):
+        main(
+            [
+                "fetch-gee",
+                "--bbox",
+                *map(str, SMALL_BBOX),
+                "--pre",
+                "a/b",
+                "--post",
+                "c/d",
+                "--truth-dates",
+                "e/f",
+                "--project",
+                "p",
+                "--out",
+                "unused",
+            ]
+        )
 
 
 def test_figure_is_written(tmp_path: Path) -> None:

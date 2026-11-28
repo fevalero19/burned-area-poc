@@ -95,6 +95,47 @@ def _fetch(args: argparse.Namespace) -> None:
     print(f"burned in reference map: {meta['burned_fraction']:.1%} of mapped pixels -> {args.out}")
 
 
+def _fetch_gee(args: argparse.Namespace) -> None:
+    try:
+        import ee
+    except ImportError as exc:
+        raise SystemExit("needs the Earth Engine API: pip install earthengine-api") from exc
+    from burnscan import gee
+    from burnscan.real import save_fire
+
+    try:
+        ee.Initialize(project=args.project)
+    except Exception as exc:
+        raise SystemExit(
+            f"could not start Earth Engine ({exc}).\n"
+            "Run `earthengine authenticate` once, and pass a Google Cloud project that is "
+            "registered for Earth Engine with --project."
+        ) from exc
+
+    try:
+        grid, pre, post, burned, mapped, meta = gee.fetch_fire(
+            ee,
+            tuple(args.bbox),
+            args.pre,
+            args.post,
+            args.truth_dates,
+            max_cloud=args.max_cloud,
+            resolution=args.resolution,
+        )
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
+    save_fire(args.out, grid, pre, post, burned, mapped, meta)
+    print(f"grid: {grid.width} x {grid.height} px at {args.resolution:g} m, {grid.crs}")
+    for label in ("pre", "post"):
+        info = meta[label]
+        print(
+            f"{label:4}: {info['scenes_in_composite']} scenes in composite, "
+            f"clear pixels {info['valid_fraction']:.0%}"
+        )
+    share = meta["truth"]["burned_fraction_of_mapped"]
+    print(f"MODIS burned: {share:.1%} of mapped pixels -> {args.out}")
+
+
 def _benchmark_real(args: argparse.Namespace) -> None:
     from burnscan.real import load_fire, tile_scene
 
@@ -106,7 +147,12 @@ def _benchmark_real(args: argparse.Namespace) -> None:
     print(f"{len(tiles)} tiles of {args.tile} px: {len(train)} train, {len(test)} test")
 
     models = default_models(args.seed)
-    df = run_benchmark(tiles, models=models, test_frac=args.test_frac, seed=args.seed)
+    df = run_benchmark(
+        tiles, models=models, test_frac=args.test_frac, seed=args.seed, block=args.eval_block
+    )
+    if args.eval_block > 1:
+        df = df.rename(columns={"pixels": f"cells_{args.eval_block}px"})
+        print(f"scored on {args.eval_block} x {args.eval_block} px cells, not single pixels")
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     df.to_csv(out / "results.csv", index=False)
@@ -172,11 +218,36 @@ def build_parser() -> argparse.ArgumentParser:
     fe.add_argument("--out", required=True, help="fire folder to create, e.g. data/valparaiso")
     fe.set_defaults(func=_fetch)
 
+    fg = sub.add_parser(
+        "fetch-gee", help="download a real fire from Google Earth Engine (S2 + MODIS burned area)"
+    )
+    fg.add_argument("--bbox", type=float, nargs=4, required=True, metavar=("W", "S", "E", "N"))
+    fg.add_argument("--pre", required=True, help="pre-fire date range YYYY-MM-DD/YYYY-MM-DD")
+    fg.add_argument("--post", required=True, help="post-fire date range YYYY-MM-DD/YYYY-MM-DD")
+    fg.add_argument(
+        "--truth-dates",
+        required=True,
+        help="months of MODIS burned area to use, e.g. the fire month",
+    )
+    fg.add_argument(
+        "--project", required=True, help="Google Cloud project enabled for Earth Engine"
+    )
+    fg.add_argument("--max-cloud", type=float, default=30.0, help="max scene cloud %% to include")
+    fg.add_argument("--resolution", type=float, default=20.0)
+    fg.add_argument("--out", required=True, help="fire folder to create, e.g. data/valparaiso")
+    fg.set_defaults(func=_fetch_gee)
+
     br = sub.add_parser("benchmark-real", help="benchmark every model on a fetched fire")
     br.add_argument("--data", required=True, help="fire folder written by `burnscan fetch`")
     br.add_argument("--region", help="label for the results table (default: folder name)")
     br.add_argument("--tile", type=int, default=128)
     br.add_argument("--test-frac", type=float, default=0.3)
+    br.add_argument(
+        "--eval-block",
+        type=int,
+        default=1,
+        help="score k x k px cells instead of pixels; 25 matches 500 m MODIS labels at 20 m",
+    )
     br.add_argument("--seed", type=int, default=0)
     br.add_argument("--out", required=True)
     br.add_argument("--figure", help="optional PNG with every model's map")

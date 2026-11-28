@@ -50,6 +50,30 @@ def confusion(pred: BoolArray, truth: BoolArray, valid: BoolArray | None = None)
     )
 
 
+def _block_sum(a: BoolArray, block: int) -> np.ndarray:
+    h, w = (a.shape[0] // block) * block, (a.shape[1] // block) * block
+    return np.asarray(
+        a[:h, :w].reshape(h // block, block, w // block, block).sum(axis=(1, 3), dtype=np.int64)
+    )
+
+
+def block_confusion(pred: BoolArray, truth: BoolArray, valid: BoolArray, block: int) -> Counts:
+    """Confusion counted on ``block`` x ``block`` cells instead of pixels.
+
+    Use it when the reference is coarser than the imagery (e.g. 500 m MODIS labels on a
+    20 m grid: block 25). A cell counts when at least half its pixels are valid; it is burned
+    when more than half of its valid pixels are. Edge pixels that don't fill a cell are ignored.
+    """
+    if block <= 1:
+        return confusion(pred, truth, valid)
+    n_valid = _block_sum(valid, block)
+    usable: BoolArray = n_valid >= 0.5 * block * block
+    denom = np.maximum(n_valid, 1)
+    pred_cells: BoolArray = _block_sum(pred & valid, block) / denom > 0.5
+    truth_cells: BoolArray = _block_sum(truth & valid, block) / denom > 0.5
+    return confusion(pred_cells, truth_cells, usable)
+
+
 def _ratio(num: int, den: int) -> float:
     """num / den, or NaN when the metric is undefined (den == 0)."""
     return num / den if den else math.nan

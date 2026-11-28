@@ -6,7 +6,7 @@ from collections.abc import Sequence
 
 import pandas as pd
 
-from burnscan.evaluate import Counts, confusion, summarize
+from burnscan.evaluate import Counts, block_confusion, summarize
 from burnscan.models import BurnModel, DNBRThreshold, PixelRandomForest
 from burnscan.scene import Scene
 from burnscan.split import split_by_scene
@@ -22,8 +22,13 @@ def run_benchmark(
     models: Sequence[BurnModel] | None = None,
     test_frac: float = 0.3,
     seed: int = 0,
+    block: int = 1,
 ) -> pd.DataFrame:
-    """Train every model on the train scenes and report metrics on the test scenes."""
+    """Train every model on the train scenes and report metrics on the test scenes.
+
+    ``block`` > 1 scores ``block`` x ``block`` cells instead of pixels
+    (see :func:`burnscan.evaluate.block_confusion`).
+    """
     train, test = split_by_scene(scenes, test_frac=test_frac, seed=seed)
     if not test:
         raise ValueError("no test scenes; provide at least two scenes per region")
@@ -31,15 +36,14 @@ def run_benchmark(
     for model in models if models is not None else default_models(seed):
         model.fit(train)
         for s in test:
-            records.append(
-                (model.name, s.region, confusion(model.predict(s.pre, s.post), s.burned, s.valid))
-            )
+            pred = model.predict(s.pre, s.post)
+            records.append((model.name, s.region, block_confusion(pred, s.burned, s.valid, block)))
     return summarize(records)
 
 
 def to_markdown(df: pd.DataFrame) -> str:
     """Render the results table as GitHub markdown without extra dependencies."""
-    cols = ["model", "region", "precision", "recall", "f1", "iou", "pixels"]
+    cols = list(df.columns)  # count column is "pixels", or "cells_<k>px" for block scoring
     lines = ["| " + " | ".join(cols) + " |", "|" + "---|" * len(cols)]
     for row in df[cols].itertuples(index=False):
         cells = [f"{v:.3f}" if isinstance(v, float) else str(v) for v in row]
