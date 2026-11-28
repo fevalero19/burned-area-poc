@@ -1,0 +1,21 @@
+# Runs the same checks as CI before every commit, using the tools installed by `pip install -e ".[dev]"`.
+# Set up once with: pre-commit install
+repos:
+  - repo: local
+    hooks:
+      - id: ruff-format
+        name: ruff format
+        entry: ruff format
+        language: system
+        types: [python]
+      - id: ruff-check
+        name: ruff check
+        entry: ruff check --fix
+        language: system
+        types: [python]
+      - id: mypy
+        name: mypy
+        entry: mypy src tests
+        language: system
+        types: [python]
+        pass_filenames: false

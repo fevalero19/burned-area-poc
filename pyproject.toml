@@ -1,0 +1,47 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "burnscan"
+version = "0.1.0"
+description = "Proof of concept: burned-area detection from Sentinel-2 imagery, with an honest per-region benchmark."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "Felipe Valero" }]
+dependencies = [
+    "numpy>=1.26",
+    "pandas>=2.0",
+    "rasterio>=1.3",
+    "scikit-learn>=1.3",
+]
+
+[project.optional-dependencies]
+viz = ["matplotlib>=3.7"]
+dev = ["pytest>=8", "pytest-cov>=5", "mypy>=1.10", "ruff>=0.5", "pre-commit>=3.7", "matplotlib>=3.7"]
+
+[project.scripts]
+burnscan = "burnscan.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "N", "SIM", "NPY"]
+
+[tool.mypy]
+strict = true
+warn_unused_ignores = true
+
+[[tool.mypy.overrides]]
+module = ["rasterio.*", "sklearn.*", "matplotlib.*", "pandas.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q --cov=burnscan --cov-report=term-missing"
