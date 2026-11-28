@@ -4,11 +4,17 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import geopandas as gpd
 import numpy as np
 import pandas as pd
+import pytest
 import rasterio
+from fake_s2 import CRS, X0, Y0, lonlat_bbox, write_item
+from rasterio import features
 from rasterio.transform import from_origin
+from shapely.geometry import shape
 
+from burnscan import stac
 from burnscan.cli import main
 from burnscan.synthetic import make_scene
 
@@ -52,6 +58,67 @@ def test_predict_writes_a_georeferenced_mask(tmp_path: Path) -> None:
         assert src.crs.to_epsg() == 32719
     assert set(np.unique(mask)) <= {0, 1}
     assert mask.any()
+
+
+def test_fetch_then_benchmark_real(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Full real-data path with local files standing in for Earth Search."""
+    size = 64
+    scene = make_scene("forest", seed=3, size=size)
+    no_cloud = np.zeros((size, size), dtype=bool)
+    pre_item = write_item(tmp_path / "s2", "pre", scene.pre, no_cloud, "2023-12-09")
+    post_item = write_item(tmp_path / "s2", "post", scene.post, ~scene.valid, "2024-02-07")
+    monkeypatch.setattr(
+        stac, "search", lambda bbox, dates, max_cloud: [pre_item if "2023" in dates else post_item]
+    )
+
+    # Reference map: the true burn scar as polygons, like a Copernicus EMS delineation.
+    polys = [
+        shape(g)
+        for g, v in features.shapes(
+            scene.burned.astype(np.uint8), transform=from_origin(X0, Y0, 20, 20)
+        )
+        if v == 1
+    ]
+    truth = tmp_path / "ems_burned.gpkg"
+    gpd.GeoDataFrame(geometry=polys, crs=CRS).to_file(truth)
+
+    fire = tmp_path / "fire"
+    bbox = [str(v) for v in lonlat_bbox(size, margin_px=2)]
+    main(
+        [
+            "fetch",
+            "--truth",
+            str(truth),
+            "--pre",
+            "2023-12-01/2024-02-01",
+            "--post",
+            "2024-02-05/2024-03-05",
+            "--bbox",
+            *bbox,
+            "--out",
+            str(fire),
+        ]
+    )
+    assert {p.name for p in fire.iterdir()} == {"pre.tif", "post.tif", "truth.tif", "meta.json"}
+
+    out = tmp_path / "results"
+    main(
+        [
+            "benchmark-real",
+            "--data",
+            str(fire),
+            "--tile",
+            "16",
+            "--out",
+            str(out),
+            "--figure",
+            str(tmp_path / "fire.png"),
+        ]
+    )
+    df = pd.read_csv(out / "results.csv")
+    overall = df[(df["model"] == "dnbr_0.10") & (df["region"] == "ALL")].iloc[0]
+    assert overall["recall"] > 0.9  # the threshold finds the real scar on the fetched data
+    assert (tmp_path / "fire.png").exists()
 
 
 def test_figure_is_written(tmp_path: Path) -> None:

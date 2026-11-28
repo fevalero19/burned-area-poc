@@ -1,102 +1,134 @@
-# burnscan: burned-area detection from Sentinel-2
+# burnscan: burned-area mapping from Sentinel-2, checked against official perimeters
 
 ![CI](https://github.com/fevalero19/burned-area-poc/actions/workflows/ci.yml/badge.svg)
 
-A proof of concept for mapping burned areas from a pre-fire / post-fire pair of Sentinel-2
-images, built around one question: **how much better than a simple dNBR threshold can a learned
-model do, and where does each approach fail?**
+burnscan downloads a real pre-fire / post-fire pair of Sentinel-2 L2A images, maps the burned
+area with three models, and measures each one against an official burned-area perimeter from
+Copernicus Emergency Management Service (EMS).
 
-The focus is on the evaluation, not on a big model: whole-scene train/test splits to avoid
-spatial leakage, a baseline to beat, and precision/recall reported **per region** instead of a
-single headline number.
+The question it answers: **how much better than a standard dNBR threshold can a learned model
+do on a real fire, and where does each approach fail?**
 
-![Example scene](docs/example_cropland.png)
+## Case study: Valparaíso, Chile (February 2024)
 
-*Cropland test scene. Harvested fields (the square patches) lose vegetation like a burn does, so
-both dNBR thresholds flag them as burned. The random forest uses the post-fire spectrum to tell
-bare soil from char and avoids them. Grey = cloud, excluded from training and metrics.*
+Wildfires burned through the hills around Viña del Mar and Quilpué on 2–3 February 2024.
+Copernicus EMS mapped the burned area under activation
+[EMSR715](https://mapping.emergency.copernicus.eu/activations/EMSR715).
 
-## Results (synthetic data)
+| | |
+|---|---|
+| Imagery | Sentinel-2 L2A from [Earth Search](https://earth-search.aws.element84.com/v1) (AWS Open Data), bands B04, B08, B12 at 20 m |
+| Pre-fire window | 2023-12-01 to 2024-02-01, least cloudy scene covering the area |
+| Post-fire window | 2024-02-05 to 2024-03-15, least cloudy scene covering the area |
+| Ground truth | Copernicus EMS EMSR715 burned-area polygons, evaluated only inside the EMS area of interest |
+| Split | 128 × 128 px tiles (2.56 km); 70 % train, 30 % test, whole tiles only |
 
-`burnscan benchmark` — 10 scenes per region, 30% of scenes held out, seed 0:
+### Results
 
-| model | region | precision | recall | f1 | iou |
-|---|---|---|---|---|---|
-| dnbr_0.10 | cropland | 0.410 | 0.999 | 0.581 | 0.409 |
-| dnbr_0.10 | forest | 0.424 | 1.000 | 0.595 | 0.424 |
-| dnbr_0.10 | savanna | 0.422 | 0.955 | 0.585 | 0.414 |
-| dnbr_tuned | cropland | 0.574 | 0.971 | 0.722 | 0.564 |
-| dnbr_tuned | forest | 0.813 | 0.993 | 0.894 | 0.808 |
-| dnbr_tuned | savanna | 0.879 | 0.735 | 0.801 | 0.667 |
-| random_forest | cropland | 0.989 | 0.994 | 0.992 | 0.984 |
-| random_forest | forest | 0.993 | 1.000 | 0.996 | 0.993 |
-| random_forest | savanna | 0.943 | 0.840 | 0.888 | 0.799 |
+<!-- Run scripts/run_valparaiso.sh, then paste results/valparaiso/results.md here. -->
 
-**What the table says:**
-
-- The fixed threshold (0.10, the USGS lower bound for low severity) catches almost every burned
-  pixel but more than half of its detections are false positives.
-- Tuning the threshold on training scenes fixes most false positives in forest and savanna, but
-  **costs recall in savanna** (0.96 → 0.74): low-severity grass fires barely change NBR, and one
-  global threshold can't serve every biome. In cropland it can't separate harvest from fire.
-- The random forest removes the cropland confusion. **Savanna recall (0.84) is still the weak
-  spot** for every model, so low-severity burns are where the next iteration should focus.
-
-**Honest caveat:** these scenes are synthetic (see `synthetic.py`). They reproduce known failure
-modes — harvest confusion, low-severity burns, clouds, natural brightness variation — but the
-absolute numbers are optimistic and say nothing about real-world accuracy. The point of this
-stage is a tested pipeline and an evaluation design that can be pointed at real data.
+![Valparaíso](docs/valparaiso.png)
 
 ## How it works
 
 ```
-src/burnscan/
-├── scene.py       # Scene: pre/post stacks (B04, B08, B12), ground truth, valid-pixel mask
-├── indices.py     # NDVI, NBR, dNBR
-├── synthetic.py   # synthetic scenes with burns, harvests and clouds
-├── io.py          # read Sentinel-2 GeoTIFFs (DN → reflectance, L2A offset), write masks
-├── features.py    # per-pixel features for the ML model
-├── models.py      # DNBRThreshold (fixed / tuned) and PixelRandomForest, one interface
-├── split.py       # train/test split by whole scene, stratified by region
-├── evaluate.py    # confusion counts, precision/recall/F1/IoU, per-region summary
-├── benchmark.py   # split → fit → predict → evaluate for every model
-├── viz.py         # comparison figure
-└── cli.py         # burnscan benchmark | predict | figure
+Earth Search STAC ──► least-cloudy pre & post scenes covering the fire
+        │
+        ▼
+read only the fire's window from the COGs ──► common 20 m grid ──► SCL cloud mask
+        │
+        ▼
+EMS polygons ──► rasterized ground truth (+ area of interest)
+        │
+        ▼
+128 px tiles ──► train/test split by tile ──► fit 3 models ──► precision / recall / F1 / IoU
 ```
 
-Design choices:
+| Model | What it is |
+|---|---|
+| `dnbr_0.10` | dNBR > 0.10, the USGS lower bound for low-severity burns. No training. |
+| `dnbr_tuned` | dNBR threshold chosen to maximise F1 on the training tiles. |
+| `random_forest` | Per-pixel random forest on pre/post bands, NBR, NDVI and their differences. |
 
-- **Split by scene, not by pixel.** Neighbouring pixels are nearly identical; a random pixel
-  split would leak them into the test set and inflate every metric. `tests/test_split.py`
-  checks that no scene ends up on both sides.
-- **Metrics per region.** A model that is great in forest and poor in savanna has a fine
-  average. Breaking results down shows where it fails.
-- **Clouds are excluded, not counted as unburned.** Invalid pixels are masked out of training
-  and evaluation.
-- **One model interface.** Every model has `fit(scenes)` and `predict(pre, post)`, so adding a
-  U-Net means writing one class; the benchmark doesn't change.
+### Design choices
+
+- **Only the fire's pixels are downloaded.** The images are Cloud Optimized GeoTIFFs, so
+  rasterio reads just the blocks inside the area of interest over HTTP.
+- **One grid for everything.** Red and NIR (10 m) are averaged onto the 20 m grid of SWIR-2,
+  so pre, post and ground truth line up pixel by pixel.
+- **Clouds are excluded, not counted as unburned.** Pixels flagged by the Scene Classification
+  layer (cloud, shadow, cirrus, saturated, no data) in either image are left out of training and
+  metrics.
+- **Reflectance offset.** Products from processing baseline 04.00 (2022) onwards add a +1000 DN
+  offset; it is removed before computing indices. `meta.json` records what was applied.
+- **Only mapped areas are scored.** Pixels outside the EMS area of interest are excluded, so a
+  burn EMS didn't map isn't counted as a false positive.
+- **Split by tile, not by pixel.** Random pixels would put near-identical neighbours in both
+  train and test. Tiles are better, but adjacent tiles still share a border, so the random
+  forest's numbers are somewhat optimistic. Testing on a *different fire* is the next step.
+
+### Caveats
+
+- **One fire, one region.** The results describe this fire, not burned-area mapping in general.
+- **Ground truth independence.** EMS made some EMSR715 maps from Sentinel-2 itself. If the
+  polygons come from a Sentinel-2-based product, agreement with a Sentinel-2 model is partly
+  built in. Products from very-high-resolution imagery (e.g. WorldView-2, SPOT) are the more
+  independent reference.
 
 ## Usage
 
 ```bash
 pip install -e ".[dev]"
 
-burnscan benchmark --out results          # synthetic benchmark → results/results.{md,csv}
-burnscan figure --region cropland         # docs/example_cropland.png
-
-# Real imagery: two GeoTIFFs on the same grid, bands B04, B08, B12 in that order
-burnscan predict --pre pre.tif --post post.tif --out burned.tif --offset -1000
+# 1. Download the EMSR715 vector package from the EMS activation page, unzip into data/ems/
+# 2. Fetch the imagery and run the benchmark
+TRUTH=data/ems/<burned-area>.shp AOI=data/ems/<area-of-interest>.shp scripts/run_valparaiso.sh
 ```
 
-`--offset -1000` applies the L2A `BOA_ADD_OFFSET` for products from processing baseline 04.00
-(2022) onwards. The output mask keeps the input CRS and transform: 1 = burned, 0 = not burned,
-255 = no data.
+Or step by step, for any fire with a reference perimeter:
+
+```bash
+burnscan fetch --truth perimeter.shp --aoi aoi.shp \
+  --pre 2023-12-01/2024-02-01 --post 2024-02-05/2024-03-15 --out data/myfire
+burnscan benchmark-real --data data/myfire --out results/myfire --figure docs/myfire.png
+
+# Map burned area from any two GeoTIFFs (B04, B08, B12) on the same grid
+burnscan predict --pre pre.tif --post post.tif --out burned.tif
+```
+
+## Synthetic data (tests only)
+
+The test suite and CI run offline, so they use synthetic scenes (`synthetic.py`) written as
+fake Sentinel-2 files in UTM coordinates. These exercise the whole real-data path: STAC search,
+reflectance correction, reprojection, cloud masking and rasterizing the perimeter. They include
+known failure modes (harvested fields, low-severity burns, clouds), see
+[results/synthetic](results/synthetic/results.md). Synthetic results are not a claim about
+real-world accuracy.
+
+## Code layout
+
+```
+src/burnscan/
+├── stac.py          # search Earth Search, read a window onto a common grid, SCL mask
+├── groundtruth.py   # rasterize reference polygons, bbox around them
+├── real.py          # save/load a fire folder, cut a scene into tiles
+├── scene.py         # Scene: pre/post stacks (B04, B08, B12), ground truth, valid mask
+├── indices.py       # NDVI, NBR, dNBR
+├── features.py      # per-pixel features for the random forest
+├── models.py        # DNBRThreshold (fixed / tuned), PixelRandomForest: one interface
+├── split.py         # train/test split by whole scene or tile
+├── evaluate.py      # confusion counts, precision/recall/F1/IoU per region
+├── benchmark.py     # split → fit → predict → evaluate for every model
+├── synthetic.py     # synthetic scenes for tests
+├── io.py, viz.py    # GeoTIFF I/O, figures
+└── cli.py           # burnscan fetch | benchmark-real | predict | benchmark | figure
+```
 
 ## Development
 
 ```bash
 pre-commit install   # ruff + mypy before every commit
-pytest               # 36 tests, ~99% coverage
+pytest               # 51 tests, ~99% coverage, no network needed
 mypy src tests       # strict mode
 ```
 
@@ -105,12 +137,12 @@ CI runs lint and type checks, and tests on Python 3.11–3.13. See
 
 ## Next steps
 
-1. **Real data:** download Sentinel-2 L2A pairs for a few fires and evaluate against official
-   perimeters (Copernicus EMS rapid mapping, FIRED), with the same per-region table.
-2. **Cloud masking from the SCL band** instead of synthetic masks.
-3. **U-Net** (PyTorch) as a fourth model in `models.py`, to use spatial context that per-pixel
-   models ignore; compare against the random forest on the same split.
-4. **Low-severity burns:** per-biome thresholds or relative dNBR (RdNBR) to recover savanna recall.
+1. **More fires, more regions.** Add fires from other biomes (e.g. Argentine grasslands,
+   Amazon edge) and report metrics per fire. Train on some fires, test on others.
+2. **U-Net** (PyTorch) as a fourth model in `models.py`, using spatial context that per-pixel
+   models ignore, compared on the same split.
+3. **Low-severity burns:** relative dNBR (RdNBR) or per-biome thresholds.
+4. **Other sensors:** Landsat 8/9 for longer records; VIIRS/MODIS hotspots as weak labels.
 
 ## License
 
