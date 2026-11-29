@@ -200,6 +200,68 @@ def test_fetch_gee_explains_authentication_errors(monkeypatch: pytest.MonkeyPatc
         )
 
 
+def test_compare_nn_runs_baselines_and_unets_over_seeds(tmp_path: Path) -> None:
+    pytest.importorskip("torch")
+    from affine import Affine
+
+    from burnscan.real import save_fire
+    from burnscan.stac import Grid
+
+    s = make_scene("forest", seed=4, size=96)
+    grid = Grid("EPSG:32719", Affine(20, 0, 260_000, 0, -20, 6_345_000), 96, 96)
+    save_fire(tmp_path / "fire", grid, s.pre, s.post, s.burned, np.ones((96, 96), bool), {})
+
+    out = tmp_path / "nn"
+    main(
+        [
+            "compare-nn",
+            "--data",
+            str(tmp_path / "fire"),
+            "--tile",
+            "24",
+            "--quick",
+            "--seeds",
+            "0",
+            "1",
+            "--epochs",
+            "2",
+            "--patience",
+            "2",
+            "--device",
+            "cpu",
+            "--out",
+            str(out),
+            "--figure",
+            str(tmp_path / "nn.png"),
+        ]
+    )
+    runs = pd.read_csv(out / "runs.csv")
+    assert set(runs["seed"]) == {0, 1}
+    assert {"random_forest", "unet_d3_f16_bands", "unet_d2_f16_bands"} <= set(runs["model"])
+    summary = (out / "results.md").read_text()
+    assert "unet_d2_f16_bands" in summary and "±" in summary
+    assert (tmp_path / "nn.png").exists()
+
+    counts = pd.read_csv(out / "tile_counts.csv")
+    assert set(counts["seed"]) == {0, 1}
+    assert counts.groupby(["model", "seed"])["tile"].nunique().nunique() == 1  # same test tiles
+    assert "ΔF1 vs random_forest" in (out / "bootstrap.md").read_text()
+
+    # The standalone command recomputes intervals from the saved counts.
+    main(
+        [
+            "bootstrap",
+            "--counts",
+            str(out / "tile_counts.csv"),
+            "--n",
+            "200",
+            "--out",
+            str(tmp_path / "boot.md"),
+        ]
+    )
+    assert "P(better)" in (tmp_path / "boot.md").read_text()
+
+
 def test_figure_is_written(tmp_path: Path) -> None:
     out = tmp_path / "fig.png"
     main(["figure", "--scenes-per-region", "2", "--size", "32", "--out", str(out)])

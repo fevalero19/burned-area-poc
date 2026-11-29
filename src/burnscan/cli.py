@@ -167,6 +167,104 @@ def _benchmark_real(args: argparse.Namespace) -> None:
         print(f"figure -> {args.figure}")
 
 
+def _write_bootstrap(counts: Any, n: int, baseline: str, path: Path, unit: str) -> None:
+    from burnscan.bootstrap import bootstrap
+    from burnscan.bootstrap import to_markdown as boot_markdown
+
+    n_tiles = counts["tile"].nunique()
+    table = boot_markdown(bootstrap(counts, n=n, baseline=baseline), baseline)
+    text = (
+        f"Scored on {unit}. Point estimate [95 % interval] from {n} bootstrap resamples of the "
+        f"{n_tiles} test tiles; ΔF1 is paired (same resamples for every model).\n\n{table}\n"
+    )
+    path.write_text(text)
+    print(f"\nbootstrap ({n} resamples of {n_tiles} test tiles):\n{table}")
+
+
+def _bootstrap_cmd(args: argparse.Namespace) -> None:
+    import pandas as pd
+
+    counts = pd.read_csv(args.counts)
+    unit = args.unit
+    _write_bootstrap(counts, args.n, args.baseline, Path(args.out), unit)
+
+
+def _compare_nn(args: argparse.Namespace) -> None:
+    try:
+        from burnscan.nn import VARIANTS, TrainConfig, UNetBurnModel, pick_device
+    except ImportError as exc:
+        raise SystemExit("needs PyTorch: pip install -e '.[nn]'") from exc
+    import pandas as pd
+
+    from burnscan.benchmark import aggregate_seeds, seeds_to_markdown
+    from burnscan.real import load_fire, tile_scene
+
+    scene = load_fire(args.data, region=args.region)
+    tiles = tile_scene(scene, tile=args.tile)
+    train, test = split_by_scene(tiles, test_frac=args.test_frac, seed=args.split_seed)
+    config = TrainConfig(epochs=args.epochs, patience=args.patience, device=args.device)
+    print(
+        f"{len(tiles)} tiles: {len(train)} train (incl. validation), {len(test)} test; "
+        f"device {pick_device(args.device)}"
+    )
+
+    variants = VARIANTS if not args.quick else VARIANTS[:2]
+    runs = []
+    tile_rows: list[dict[str, Any]] = []
+    first_models: list[Any] = []
+    for seed in args.seeds:
+        models: list[Any] = [
+            UNetBurnModel(depth=d, base=b, inputs=i, seed=seed, config=config)
+            for d, b, i in variants
+        ]
+        if seed == args.seeds[0]:
+            models = [*default_models(args.split_seed), *models]
+        log: list[dict[str, Any]] = []
+        df = run_benchmark(
+            tiles,
+            models=models,
+            test_frac=args.test_frac,
+            seed=args.split_seed,
+            block=args.eval_block,
+            tile_log=log,
+        )
+        df["seed"] = seed
+        tile_rows += [{**row, "seed": seed} for row in log]
+        runs.append(df)
+        for m in models:
+            if hasattr(m, "history"):
+                print(
+                    f"  seed {seed} {m.name}: {len(m.history)} epochs, "
+                    f"{m.fit_seconds:.0f}s, threshold {m.threshold:.2f}"
+                )
+        first_models = first_models or models
+
+    all_runs = pd.concat(runs, ignore_index=True)
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    all_runs.to_csv(out / "runs.csv", index=False)
+    agg = aggregate_seeds(all_runs)
+    table = seeds_to_markdown(agg)
+    unit = f"{args.eval_block} x {args.eval_block} px cells" if args.eval_block > 1 else "pixels"
+    (out / "results.md").write_text(f"Scored on {unit}.\n\n{table}\n")
+    print(table)
+
+    counts = pd.DataFrame(tile_rows)
+    counts.to_csv(out / "tile_counts.csv", index=False)
+    if args.bootstrap:
+        _write_bootstrap(counts, args.bootstrap, "random_forest", out / "bootstrap.md", unit)
+
+    if args.figure:
+        from burnscan.viz import plot_scene
+
+        # Fixed threshold, random forest and the best U-Net by mean F1, all from the first seed.
+        nn_rows = agg[agg["model"].str.startswith("unet")]
+        best = nn_rows.loc[nn_rows["f1"].idxmax(), "model"] if len(nn_rows) else None
+        shown = [m for m in first_models if m.name in ("dnbr_0.10", "random_forest", best)]
+        plot_scene(scene, shown, args.figure)
+        print(f"figure -> {args.figure}")
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="burnscan", description=__doc__)
     sub = p.add_subparsers(dest="command", required=True)
@@ -236,6 +334,35 @@ def build_parser() -> argparse.ArgumentParser:
     fg.add_argument("--resolution", type=float, default=20.0)
     fg.add_argument("--out", required=True, help="fire folder to create, e.g. data/valparaiso")
     fg.set_defaults(func=_fetch_gee)
+
+    nn_ = sub.add_parser(
+        "compare-nn", help="train U-Net variants over several seeds next to the baselines"
+    )
+    nn_.add_argument("--data", required=True, help="fire folder written by a fetch command")
+    nn_.add_argument("--region", help="label for the results (default: folder name)")
+    nn_.add_argument("--tile", type=int, default=125)
+    nn_.add_argument("--test-frac", type=float, default=0.3)
+    nn_.add_argument("--split-seed", type=int, default=0, help="same as benchmark-real --seed")
+    nn_.add_argument("--eval-block", type=int, default=1)
+    nn_.add_argument("--seeds", type=int, nargs="+", default=[0], help="training seeds")
+    nn_.add_argument("--epochs", type=int, default=60)
+    nn_.add_argument("--patience", type=int, default=10)
+    nn_.add_argument("--device", default="auto", help="auto, cpu, cuda or mps")
+    nn_.add_argument("--quick", action="store_true", help="only the first two variants")
+    nn_.add_argument(
+        "--bootstrap", type=int, default=2000, help="bootstrap resamples of test tiles; 0 = skip"
+    )
+    nn_.add_argument("--out", required=True)
+    nn_.add_argument("--figure", help="optional PNG: threshold, random forest and U-Net maps")
+    nn_.set_defaults(func=_compare_nn)
+
+    bs = sub.add_parser("bootstrap", help="confidence intervals from a tile_counts.csv")
+    bs.add_argument("--counts", required=True, help="tile_counts.csv written by compare-nn")
+    bs.add_argument("--baseline", default="random_forest")
+    bs.add_argument("--n", type=int, default=2000)
+    bs.add_argument("--unit", default="the counts' scale", help="text for the table header")
+    bs.add_argument("--out", required=True, help="markdown file to write")
+    bs.set_defaults(func=_bootstrap_cmd)
 
     br = sub.add_parser("benchmark-real", help="benchmark every model on a fetched fire")
     br.add_argument("--data", required=True, help="fire folder written by `burnscan fetch`")
