@@ -217,7 +217,7 @@ def _figure_real(args: argparse.Namespace) -> None:
             raise SystemExit(f"unknown model {name!r}")
     for m in models:
         m.fit(train)
-    plot_scene(scene, models, args.out)
+    plot_scene(scene, models, args.out, caption=args.caption)
     print(f"figure -> {args.out}")
 
 
@@ -404,6 +404,7 @@ def build_parser() -> argparse.ArgumentParser:
     fr.add_argument("--seed", type=int, default=0, help="U-Net training seed")
     fr.add_argument("--epochs", type=int, default=60)
     fr.add_argument("--device", default="auto")
+    fr.add_argument("--caption", help="text printed under the figure")
     fr.add_argument("--out", required=True)
     fr.set_defaults(func=_figure_real)
 

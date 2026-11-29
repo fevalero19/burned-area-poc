@@ -14,7 +14,8 @@ do on a real fire, and where does each approach fail?**
 ```
 scripts/
 ├── run_valparaiso.sh      # fetch the fire from Earth Engine (once) + baseline benchmark
-└── run_valparaiso_nn.sh   # U-Net comparison + bootstrap, local files only
+├── run_valparaiso_nn.sh   # U-Net comparison + bootstrap, local files only
+└── make_figures.sh        # redraw the README figures with captions
 src/burnscan/
 ├── gee.py                 # Earth Engine: Sentinel-2 composites + MODIS burned area, one grid
 ├── real.py                # save/load the fire folder, cut the scene into tiles
