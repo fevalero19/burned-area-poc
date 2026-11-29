@@ -160,7 +160,10 @@ class UNetBurnModel:
         self.config = config or TrainConfig()
         self.name = f"unet_d{depth}_f{base}_{'idx' if inputs != 'bands' else 'bands'}"
         self.device = pick_device(self.config.device)
-        self.net = UNet(INPUTS[inputs], base=base, depth=depth)
+        # Seed the weight initialisation too, without disturbing the global random state.
+        with torch.random.fork_rng(devices=[]):
+            torch.manual_seed(seed)
+            self.net = UNet(INPUTS[inputs], base=base, depth=depth)
         self.n_params = n_params(self.net)
         self.threshold = 0.5
         self.mean = np.zeros(INPUTS[inputs], np.float32)
@@ -277,6 +280,18 @@ class UNetBurnModel:
                 rr, cc = min(r + step, h), min(c + step, w)
                 out[r:rr, c:cc] = p[r - r0 : rr - r0, c - c0 : cc - c0] > self.threshold
         return out
+
+
+def parse_name(name: str) -> tuple[int, int, str]:
+    """(depth, base, inputs) from a model name such as ``unet_d2_f16_bands``."""
+    parts = name.split("_")
+    if len(parts) != 4 or parts[0] != "unet" or parts[3] not in ("bands", "idx"):
+        raise ValueError(f"not a U-Net name: {name!r} (expected e.g. unet_d2_f16_bands)")
+    try:
+        depth, base = int(parts[1].removeprefix("d")), int(parts[2].removeprefix("f"))
+    except ValueError as exc:
+        raise ValueError(f"not a U-Net name: {name!r}") from exc
+    return depth, base, "bands" if parts[3] == "bands" else "bands+indices"
 
 
 #: Architectures compared by ``burnscan compare-nn`` as (depth, base filters, inputs): each

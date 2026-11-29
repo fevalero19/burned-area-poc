@@ -189,6 +189,38 @@ def _bootstrap_cmd(args: argparse.Namespace) -> None:
     _write_bootstrap(counts, args.n, args.baseline, Path(args.out), unit)
 
 
+def _figure_real(args: argparse.Namespace) -> None:
+    """Fit the named models on the train tiles and draw the full scene. Writes only the PNG."""
+    from burnscan.models import DNBRThreshold, PixelRandomForest
+    from burnscan.real import load_fire, tile_scene
+    from burnscan.viz import plot_scene
+
+    scene = load_fire(args.data, region=args.region)
+    train, _ = split_by_scene(tile_scene(scene, tile=args.tile), seed=args.split_seed)
+    models: list[Any] = []
+    for name in args.models:
+        if name == "dnbr_tuned":
+            models.append(DNBRThreshold(tune=True))
+        elif name.startswith("dnbr_"):
+            models.append(DNBRThreshold(float(name.removeprefix("dnbr_"))))
+        elif name == "random_forest":
+            models.append(PixelRandomForest(seed=args.split_seed))
+        elif name.startswith("unet_"):
+            try:
+                from burnscan.nn import TrainConfig, UNetBurnModel, parse_name
+            except ImportError as exc:
+                raise SystemExit("U-Net models need PyTorch: pip install -e '.[nn]'") from exc
+            depth, base, inputs = parse_name(name)
+            config = TrainConfig(epochs=args.epochs, device=args.device)
+            models.append(UNetBurnModel(depth, base, inputs, seed=args.seed, config=config))
+        else:
+            raise SystemExit(f"unknown model {name!r}")
+    for m in models:
+        m.fit(train)
+    plot_scene(scene, models, args.out)
+    print(f"figure -> {args.out}")
+
+
 def _compare_nn(args: argparse.Namespace) -> None:
     try:
         from burnscan.nn import VARIANTS, TrainConfig, UNetBurnModel, pick_device
@@ -355,6 +387,25 @@ def build_parser() -> argparse.ArgumentParser:
     nn_.add_argument("--out", required=True)
     nn_.add_argument("--figure", help="optional PNG: threshold, random forest and U-Net maps")
     nn_.set_defaults(func=_compare_nn)
+
+    fr = sub.add_parser(
+        "figure-real", help="redraw a fire's map figure without rerunning the benchmark"
+    )
+    fr.add_argument("--data", required=True, help="fire folder written by a fetch command")
+    fr.add_argument(
+        "--models",
+        nargs="+",
+        required=True,
+        help="e.g. dnbr_0.10 dnbr_tuned random_forest unet_d2_f16_bands",
+    )
+    fr.add_argument("--region", help="label for the title (default: folder name)")
+    fr.add_argument("--tile", type=int, default=125)
+    fr.add_argument("--split-seed", type=int, default=0, help="same as the benchmark's split")
+    fr.add_argument("--seed", type=int, default=0, help="U-Net training seed")
+    fr.add_argument("--epochs", type=int, default=60)
+    fr.add_argument("--device", default="auto")
+    fr.add_argument("--out", required=True)
+    fr.set_defaults(func=_figure_real)
 
     bs = sub.add_parser("bootstrap", help="confidence intervals from a tile_counts.csv")
     bs.add_argument("--counts", required=True, help="tile_counts.csv written by compare-nn")

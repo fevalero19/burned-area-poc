@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -18,7 +19,10 @@ def false_color(stack: FloatArray) -> np.ndarray:
     return np.asarray(np.clip(rgb / 0.4, 0, 1))
 
 
-def plot_scene(scene: Scene, models: Sequence[BurnModel], path: str | Path) -> None:
+def plot_scene(
+    scene: Scene, models: Sequence[BurnModel], path: str | Path, columns: int = 2
+) -> None:
+    """Grid of panels, filled row by row: pre, post, dNBR, ground truth, then each model."""
     import matplotlib
 
     matplotlib.use("Agg")
@@ -34,17 +38,27 @@ def plot_scene(scene: Scene, models: Sequence[BurnModel], path: str | Path) -> N
         pred = m.predict(scene.pre, scene.post)
         panels.append((m.name, np.where(scene.valid, pred, np.nan), "Reds"))
 
-    fig, axes = plt.subplots(1, len(panels), figsize=(3 * len(panels), 3.3))
-    for ax, (title, img, cmap_name) in zip(axes, panels, strict=True):
+    rows = math.ceil(len(panels) / columns)
+    h, w = scene.burned.shape
+    panel_w = 4.5
+    fig, axes = plt.subplots(
+        rows, columns, figsize=(panel_w * columns, rows * (panel_w * h / w + 0.4)), squeeze=False
+    )
+    flat = axes.ravel()
+    for ax in flat[len(panels) :]:
+        ax.set_visible(False)  # empty slot when the panel count is odd
+    for ax, (title, img, cmap_name) in zip(flat, panels, strict=False):
         if cmap_name is None:
             ax.imshow(img)
         else:
             cmap = plt.get_cmap(cmap_name).with_extremes(bad="lightgrey")  # NaN = cloud
             vmin, vmax = (-0.3, 0.9) if cmap_name == "RdYlGn_r" else (0, 1)
             ax.imshow(img, cmap=cmap, vmin=vmin, vmax=vmax)
-        ax.set_title(title, fontsize=9)
+        ax.set_title(title, fontsize=11)
         ax.axis("off")
-    fig.suptitle(f"Scene {scene.scene_id} (region: {scene.region}); grey = cloud", fontsize=10)
-    fig.tight_layout()
+    fig.suptitle(
+        f"Scene {scene.scene_id} (region: {scene.region}); grey = cloud or not mapped", fontsize=12
+    )
+    fig.tight_layout(rect=(0, 0, 1, 1 - 0.6 / fig.get_figheight()))  # room for the title
     fig.savefig(path, dpi=120)
     plt.close(fig)

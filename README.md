@@ -9,7 +9,31 @@ architectures, and measures each one against NASA's MODIS burned-area product.
 The question it answers: **how much better than a standard dNBR threshold can a learned model
 do on a real fire, and where does each approach fail?**
 
-**Findings in short** (Valparaíso, Chile, February 2024):
+## Code layout
+
+```
+scripts/
+├── run_valparaiso.sh      # fetch the fire from Earth Engine (once) + baseline benchmark
+└── run_valparaiso_nn.sh   # U-Net comparison + bootstrap, local files only
+src/burnscan/
+├── gee.py                 # Earth Engine: Sentinel-2 composites + MODIS burned area, one grid
+├── real.py                # save/load the fire folder, cut the scene into tiles
+├── scene.py               # Scene: pre/post stacks (B04, B08, B12), ground truth, valid mask
+├── indices.py             # NDVI, NBR, dNBR
+├── features.py            # per-pixel features for the random forest
+├── models.py              # dNBR thresholds (fixed / tuned), random forest: one interface
+├── nn.py                  # U-Net (PyTorch), training loop, architecture variants
+├── split.py               # train/test split by whole tile
+├── evaluate.py            # precision / recall / F1 / IoU per pixel or per 500 m cell
+├── benchmark.py           # split → fit → predict → evaluate, mean ± std over seeds
+├── bootstrap.py           # paired bootstrap over test tiles: intervals, ΔF1 vs a baseline
+├── io.py, viz.py          # GeoTIFF reading, figures
+└── cli.py                 # burnscan fetch-gee | benchmark-real | compare-nn | figure-real | …
+results/valparaiso_*/      # result tables (results.md, bootstrap.md, per-tile counts)
+docs/                      # figures
+```
+
+## Findings in short (Valparaíso, Chile, February 2024)
 
 - **No model is reliably better on F1.** Threshold, random forest and four U-Nets all land
   between 0.80 and 0.86, and a paired bootstrap over the test tiles can't separate them.
@@ -209,6 +233,11 @@ non-commercial use). Or step by step, for any fire:
 burnscan fetch-gee --bbox W S E N --pre 2023-12-01/2024-02-01 --post 2024-02-05/2024-03-15 \
   --truth-dates 2024-02-01/2024-03-01 --project my-project-id --out data/myfire
 burnscan benchmark-real --data data/myfire --tile 125 --eval-block 25 --out results/myfire
+burnscan compare-nn --data data/myfire --eval-block 25 --seeds 0 1 2 --out results/myfire_nn
+
+# Redraw a map figure without rerunning the benchmark
+burnscan figure-real --data data/myfire --models dnbr_0.10 random_forest unet_d2_f16_bands \
+  --out docs/myfire.png
 
 # With your own reference polygons instead (imagery from AWS Earth Search, no login)
 burnscan fetch --truth perimeter.shp --aoi aoi.shp \
@@ -217,48 +246,6 @@ burnscan fetch --truth perimeter.shp --aoi aoi.shp \
 # Map burned area from any two GeoTIFFs (B04, B08, B12) on the same grid
 burnscan predict --pre pre.tif --post post.tif --out burned.tif
 ```
-
-## Synthetic data (tests only)
-
-The test suite and CI run offline, so they use synthetic scenes (`synthetic.py`) in place of
-downloads, with Earth Engine mocked. These exercise the whole real-data path: cloud masking,
-reflectance scaling, grid alignment, reference decoding, tiling and scoring. They include
-known failure modes (harvested fields, low-severity burns, clouds), see
-[results/synthetic](results/synthetic/results.md). Synthetic results are not a claim about
-real-world accuracy.
-
-## Code layout
-
-```
-src/burnscan/
-├── gee.py           # Earth Engine: S2 composites + MODIS burned area on one grid
-├── stac.py          # AWS Earth Search alternative: search, windowed reads, SCL mask
-├── groundtruth.py   # rasterize reference polygons, bbox around them
-├── real.py          # save/load a fire folder, cut a scene into tiles
-├── scene.py         # Scene: pre/post stacks (B04, B08, B12), ground truth, valid mask
-├── indices.py       # NDVI, NBR, dNBR
-├── features.py      # per-pixel features for the random forest
-├── models.py        # DNBRThreshold (fixed / tuned), PixelRandomForest: one interface
-├── nn.py            # U-Net (PyTorch), training loop, architecture variants
-├── split.py         # train/test split by whole scene or tile
-├── evaluate.py      # confusion counts, precision/recall/F1/IoU per region
-├── benchmark.py     # split → fit → predict → evaluate for every model
-├── bootstrap.py     # paired bootstrap over test tiles: intervals and ΔF1 vs a baseline
-├── synthetic.py     # synthetic scenes for tests
-├── io.py, viz.py    # GeoTIFF I/O, figures
-└── cli.py           # fetch-gee | fetch | benchmark-real | compare-nn | bootstrap | predict | …
-```
-
-## Development
-
-```bash
-pre-commit install   # ruff + mypy before every commit
-pytest               # 86 tests, ~98% coverage, no network or Earth Engine account needed
-mypy src tests       # strict mode
-```
-
-CI runs lint and type checks, and tests on Python 3.11–3.13. See
-[CONTRIBUTING.md](CONTRIBUTING.md) for the PR and code-review process.
 
 ## Next steps
 

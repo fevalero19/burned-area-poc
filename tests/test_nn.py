@@ -12,6 +12,7 @@ from burnscan.nn import (  # noqa: E402
     TrainConfig,
     UNet,
     UNetBurnModel,
+    parse_name,
     to_channels,
 )
 from burnscan.real import tile_scene  # noqa: E402
@@ -72,10 +73,19 @@ def test_unet_learns_burn_scars(tiles: list[Scene]) -> None:
 
 def test_same_seed_same_model(tiles: list[Scene]) -> None:
     cfg = TrainConfig(epochs=2, patience=2, device="cpu")
+    torch.manual_seed(123)  # global state must not matter
     a = UNetBurnModel(depth=1, base=4, seed=3, config=cfg).fit(tiles[:6])
+    torch.manual_seed(456)
     b = UNetBurnModel(depth=1, base=4, seed=3, config=cfg).fit(tiles[:6])
     s = tiles[7]
-    np.testing.assert_array_equal(a.predict(s.pre, s.post), b.predict(s.pre, s.post))
+    np.testing.assert_array_equal(a._probabilities(s.pre, s.post), b._probabilities(s.pre, s.post))
+    for pa, pb in zip(a.net.parameters(), b.net.parameters(), strict=True):
+        assert torch.equal(pa, pb)
+
+
+def test_different_seeds_give_different_initial_weights() -> None:
+    a, b = UNetBurnModel(depth=1, base=4, seed=0), UNetBurnModel(depth=1, base=4, seed=1)
+    assert not torch.equal(next(a.net.parameters()), next(b.net.parameters()))
 
 
 def test_windowed_prediction_matches_whole_image(tiles: list[Scene]) -> None:
@@ -91,3 +101,18 @@ def test_windowed_prediction_matches_whole_image(tiles: list[Scene]) -> None:
 def test_fit_needs_a_validation_tile(tiles: list[Scene]) -> None:
     with pytest.raises(ValueError, match="validation"):
         UNetBurnModel(depth=1, base=4, config=FAST).fit(tiles[:1])
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [("unet_d2_f16_bands", (2, 16, "bands")), ("unet_d3_f32_idx", (3, 32, "bands+indices"))],
+)
+def test_parse_name_round_trips(name: str, expected: tuple[int, int, str]) -> None:
+    assert parse_name(name) == expected
+    assert UNetBurnModel(*expected).name == name
+
+
+@pytest.mark.parametrize("bad", ["unet_d2_f16", "rf_d2_f16_bands", "unet_dx_f16_bands"])
+def test_parse_name_rejects_other_names(bad: str) -> None:
+    with pytest.raises(ValueError):
+        parse_name(bad)

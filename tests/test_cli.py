@@ -262,6 +262,60 @@ def test_compare_nn_runs_baselines_and_unets_over_seeds(tmp_path: Path) -> None:
     assert "P(better)" in (tmp_path / "boot.md").read_text()
 
 
+def test_figure_real_redraws_without_touching_results(tmp_path: Path) -> None:
+    pytest.importorskip("torch")
+    from affine import Affine
+
+    from burnscan.real import save_fire
+    from burnscan.stac import Grid
+
+    s = make_scene("savanna", seed=6, size=72)
+    grid = Grid("EPSG:32719", Affine(20, 0, 260_000, 0, -20, 6_345_000), 72, 72)
+    save_fire(tmp_path / "fire", grid, s.pre, s.post, s.burned, np.ones((72, 72), bool), {})
+    out = tmp_path / "fig.png"
+    main(
+        [
+            "figure-real",
+            "--data",
+            str(tmp_path / "fire"),
+            "--tile",
+            "24",
+            "--models",
+            "dnbr_0.10",
+            "dnbr_tuned",
+            "random_forest",
+            "unet_d1_f4_bands",
+            "--epochs",
+            "1",
+            "--device",
+            "cpu",
+            "--out",
+            str(out),
+        ]
+    )
+    assert out.stat().st_size > 0
+    assert sorted(p.name for p in (tmp_path / "fire").iterdir()) == [
+        "meta.json",
+        "post.tif",
+        "pre.tif",
+        "truth.tif",
+    ]
+    with pytest.raises(SystemExit, match="unknown model"):
+        main(
+            [
+                "figure-real",
+                "--data",
+                str(tmp_path / "fire"),
+                "--tile",
+                "24",
+                "--models",
+                "svm",
+                "--out",
+                str(out),
+            ]
+        )
+
+
 def test_figure_is_written(tmp_path: Path) -> None:
     out = tmp_path / "fig.png"
     main(["figure", "--scenes-per-region", "2", "--size", "32", "--out", str(out)])
